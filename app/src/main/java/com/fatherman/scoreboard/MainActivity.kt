@@ -74,6 +74,7 @@ class MainActivity : Activity() {
     private var history = JSONArray()
     private var target = DEFAULT_TARGET
     private var screenOn = false
+    private val marks = mutableListOf<Pair<Player, TextView>>()
     private lateinit var targetField: EditText
     private lateinit var screenButton: TextView
     private lateinit var banner: TextView
@@ -168,7 +169,17 @@ class MainActivity : Activity() {
 
     private fun canEnd() = players.any { it.total != 0L }
 
+    /** Marks whoever has the most points right now. Nobody while everyone is level. */
+    private fun showLeader() {
+        val best = players.maxOfOrNull { it.total }
+        val ahead = players.any { it.total != best }
+        marks.forEach { (player, mark) ->
+            mark.visibility = if (ahead && player.total == best) View.VISIBLE else View.GONE
+        }
+    }
+
     private fun showWinner() {
+        showLeader()
         val reached = players.filter { it.total >= target }
         banner.visibility = if (reached.isEmpty()) View.GONE else View.VISIBLE
         val best = reached.maxOfOrNull { it.total } ?: return
@@ -234,6 +245,66 @@ class MainActivity : Activity() {
         save()
         drawList()
         Toast.makeText(this, "Game saved to log", Toast.LENGTH_SHORT).show()
+    }
+
+    private class Tally(var color: Int, var games: Int = 0, var wins: Int = 0, var points: Long = 0)
+
+    /** Games, wins and average score for everyone in the game log. A tie for first is a win for each. */
+    private fun showStats() {
+        val tallies = linkedMapOf<String, Tally>()
+        val log = savedLog()
+        for (i in 0 until log.length()) {
+            val rows = rows(log.getJSONObject(i))
+            val best = rows.maxOfOrNull { it.getLong("total") }
+            rows.forEach {
+                val tally = tallies.getOrPut(it.getString("name")) { Tally(DIM) }
+                tally.color = it.optInt("color", DIM)
+                tally.games++
+                tally.points += it.getLong("total")
+                if (it.getLong("total") == best) tally.wins++
+            }
+        }
+
+        val dialog = Dialog(this, R.style.App)
+        val root = column()
+        root.setPadding(dp(14), dp(12), dp(14), dp(12))
+        root.addView(words("Player stats", 26f, TEXT, true))
+        val all = LinearLayout(this)
+        all.orientation = LinearLayout.VERTICAL
+        val scroll = ScrollView(this)
+        scroll.isVerticalFadingEdgeEnabled = true
+        scroll.setFadingEdgeLength(dp(28))
+        scroll.addView(all)
+        root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).also { it.topMargin = dp(10) })
+        if (tallies.isEmpty()) {
+            val none = words("No finished games yet", 16f, DIM)
+            none.gravity = Gravity.CENTER
+            all.addView(none, spaced(dp(80)))
+        }
+        tallies.entries.sortedByDescending { it.value.wins }.forEach { (name, tally) ->
+            val card = column()
+            card.background = box(CARD).also { it.setStroke(dp(2), tally.color) }
+            card.setPadding(dp(12), dp(8), dp(12), dp(10))
+            card.addView(words(name, 19f, TEXT, true))
+            val line = LinearLayout(this)
+            val average = String.format(Locale.US, "%.1f", tally.points.toDouble() / tally.games)
+            listOf("Games" to "${tally.games}", "Wins" to "${tally.wins}", "Average score" to average).forEach { (label, value) ->
+                val cell = LinearLayout(this)
+                cell.orientation = LinearLayout.VERTICAL
+                cell.gravity = Gravity.CENTER
+                cell.addView(words(value, 24f, tally.color, true).also { it.gravity = Gravity.CENTER })
+                cell.addView(words(label, 12f, DIM).also { it.gravity = Gravity.CENTER })
+                line.addView(cell, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            }
+            card.addView(line, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(6) })
+            all.addView(card, spaced(WRAP_CONTENT))
+        }
+        val close = button("Close")
+        close.setOnClickListener { dialog.dismiss() }
+        root.addView(close, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).also { it.topMargin = dp(10) })
+        dialog.setContentView(root)
+        dialog.show()
+        dialog.window?.setLayout(MATCH_PARENT, MATCH_PARENT)
     }
 
     /** Every finished game, newest first. Picked names show only games all of them played. */
@@ -407,6 +478,9 @@ class MainActivity : Activity() {
         title.addView(words("Scoreboard", 26f, TEXT, true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         val log = button("Game log")
         log.setOnClickListener { showLog() }
+        val stats = button("Stats")
+        stats.setOnClickListener { showStats() }
+        title.addView(stats, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)).also { it.marginEnd = dp(8) })
         title.addView(log, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)))
         head.addView(title)
         val mine = Version.mine(this)
@@ -436,6 +510,7 @@ class MainActivity : Activity() {
         resetEnd()
         showWinner()
         list.removeAllViews()
+        marks.clear()
         removed?.let { (at, player) ->
             val undo = button("Undo delete: ${player.name}")
             undo.setOnClickListener {
@@ -452,6 +527,7 @@ class MainActivity : Activity() {
             list.addView(none, spaced(dp(80)))
         }
         players.forEach { list.addView(card(it), spaced(WRAP_CONTENT)) }
+        showLeader()
     }
 
     private fun card(player: Player): View {
@@ -467,7 +543,13 @@ class MainActivity : Activity() {
         name.maxLines = 2
         name.ellipsize = TextUtils.TruncateAt.END
         name.setOnClickListener { editPlayer(player) }
-        top.addView(name, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val who = LinearLayout(this)
+        who.orientation = LinearLayout.VERTICAL
+        who.addView(name, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        val mark = words("\u265B Leader", 13f, player.color, true)
+        marks.add(player to mark)
+        who.addView(mark)
+        top.addView(who, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         val total = words(player.total.toString(), 40f, player.color, true)
         top.addView(total, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).also { it.marginStart = dp(8) })
         val trash = trash("Delete ${player.name}")
