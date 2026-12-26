@@ -66,16 +66,15 @@ class Saved(var id: Long, var name: String, var color: Int)
 
 class MainActivity : Activity() {
     private val players = mutableListOf<Player>()
-    private var removed: Pair<Int, Player>? = null
     private lateinit var head: LinearLayout
     private lateinit var list: LinearLayout
     private lateinit var end: TextView
     private var endArmed = false
     private val saved = mutableListOf<Saved>()
     private var history = JSONArray()
-    /** Scores of players taken out of this game, by id, in case they come back. */
-    private var bench = JSONObject()
-    private var removedWasOut = false
+    /** Players taken out of this game, oldest first, with what they left with. */
+    private var outs = mutableListOf<JSONObject>()
+    private lateinit var back: TextView
     private val types = mutableListOf<GameType>()
     private var typeId = 1L
     private fun type() = types.firstOrNull { it.id == typeId } ?: types[0]
@@ -175,6 +174,9 @@ class MainActivity : Activity() {
                 endGame()
             }
         }
+        back = button("", 13f)
+        root.addView(back, LinearLayout.LayoutParams(MATCH_PARENT, dp(30)).also { it.topMargin = dp(6) })
+
         val bottom = LinearLayout(this)
         bottom.isBaselineAligned = false
         bottom.addView(add, LinearLayout.LayoutParams(0, dp(54), 1f))
@@ -223,15 +225,75 @@ class MainActivity : Activity() {
         screenButton.setTextColor(Color.parseColor(if (screenOn) "#8DBB9A" else "#C98B8B"))
     }
 
+    private fun scoreChanges() = (0 until history.length()).map { history.getJSONObject(it) }.filter { !it.has("event") }
+
+    /** "out", "in" (brought in) or "back". */
+    private fun event(player: Player, what: String) {
+        history.put(JSONObject().put("event", what).put("id", player.id).put("name", player.name)
+            .put("total", player.total).put("color", player.color).put("time", System.currentTimeMillis()))
+    }
+
+    private fun takeOut(player: Player) {
+        val at = players.indexOf(player)
+        if (at < 0) return
+        // Kept in the saved players, so they can be added back.
+        if (saved.none { it.id == player.id }) saved.add(Saved(player.id, player.name, player.color))
+        // Before anyone has scored, this is only setting up.
+        if (history.length() > 0 || player.total != 0L) event(player, "out")
+        outs.add(JSONObject().put("id", player.id).put("name", player.name).put("color", player.color)
+            .put("total", player.total).put("last", player.last).put("at", at))
+        players.removeAt(at)
+        save()
+        drawList()
+    }
+
+    /** Puts a player on the board. One taken out this game comes back with their score. */
+    private fun join(player: Player, at: Int = players.size) {
+        val left = outs.lastOrNull { it.getLong("id") == player.id }
+        if (left != null) {
+            player.total = left.getLong("total")
+            player.last = left.getLong("last")
+            outs.removeAll { it.getLong("id") == player.id }
+        }
+        players.add(at.coerceIn(0, players.size), player)
+        if (history.length() > 0) event(player, if (left != null) "back" else "in")
+        showRecent()
+    }
+
+    /** Offers to reverse the latest removal of someone who had a score. Two taps. */
+    private fun showBack() {
+        val left = outs.lastOrNull { it.getLong("total") != 0L }
+        back.visibility = if (left == null) View.GONE else View.VISIBLE
+        if (left == null) return
+        val name = left.getString("name")
+        var armed = false
+        back.text = "Undo removal: $name (${left.getLong("total")})"
+        back.background = press(RAISED)
+        back.setOnClickListener {
+            if (!armed) {
+                armed = true
+                back.text = "Confirm: bring back $name"
+                back.background = press(YES)
+            } else if (players.any { it.name.equals(name, true) }) {
+                Toast.makeText(this, "$name is already in this game", Toast.LENGTH_SHORT).show()
+            } else {
+                join(Player(name, color = left.getInt("color"), id = left.getLong("id")), left.getInt("at"))
+                save()
+                drawList()
+            }
+        }
+    }
+
     /** The last change. After a subtraction, the one before it too. Never more than two. */
     private fun showRecent() {
         recent.removeAllViews()
-        val count = history.length()
+        val changes = scoreChanges()
+        val count = changes.size
         recent.visibility = if (count == 0) View.GONE else View.VISIBLE
         if (count == 0) return
-        val both = count > 1 && history.getJSONObject(count - 1).getLong("by") < 0
+        val both = count > 1 && changes[count - 1].getLong("by") < 0
         for (n in 0 until if (both) 2 else 1) {
-            val change = history.getJSONObject(count - 1 - n)
+            val change = changes[count - 1 - n]
             val by = change.getLong("by")
             val amount = if (by > 0) "+$by" else "\u2212${-by}"
             val cell = LinearLayout(this)
@@ -295,22 +357,15 @@ class MainActivity : Activity() {
     private fun endGame() {
         val scores = JSONArray()
         players.forEach { scores.put(JSONObject().put("name", it.name).put("total", it.total).put("color", it.color)) }
-        val here = players.map { it.id }.toSet()
-        val kept = JSONArray()
-        for (i in 0 until history.length()) {
-            val change = history.getJSONObject(i)
-            if (change.optLong("id") in here) kept.put(change)
-        }
         saveLog(savedLog().put(JSONObject().put("time", System.currentTimeMillis()).put("players", scores)
-            .put("target", target).put("history", kept)))
+            .put("target", target).put("history", history)))
         history = JSONArray()
-        bench = JSONObject()
+        outs.clear()
         players.forEach {
             it.total = 0
             it.pending = 0
             it.last = 0
         }
-        removed = null
         targetField.clearFocus()
         save()
         drawList()
@@ -327,6 +382,7 @@ class MainActivity : Activity() {
         val added = mutableMapOf<String, MutableList<Long>>()
         for (i in 0 until history.length()) {
             val change = history.getJSONObject(i)
+            if (change.has("event")) continue
             val by = change.getLong("by")
             val mine = added.getOrPut(change.getString("name")) { mutableListOf() }
             if (change.optBoolean("undo")) {
@@ -352,7 +408,7 @@ class MainActivity : Activity() {
                 tally.games++
                 // A game saved without a history only has its final score to go on.
                 val mine = added[it.getString("name")].orEmpty()
-                tally.points += if (history.length() == 0) it.getLong("total") else mine.sum()
+                tally.points += if (added.isEmpty()) it.getLong("total") else mine.sum()
                 tally.addPoints += mine.sum()
                 tally.adds += mine.size
                 if (it.getLong("total") == best) tally.wins++
@@ -552,6 +608,22 @@ class MainActivity : Activity() {
             val clock = SimpleDateFormat("h:mm:ss a", Locale.US)
             for (i in 0 until changes.length()) {
                 val change = changes.getJSONObject(i)
+                if (change.has("event")) {
+                    val what = when (change.getString("event")) {
+                        "out" -> "removed (${change.getLong("total")})"
+                        "back" -> "back in (${change.getLong("total")})"
+                        else -> "brought in"
+                    }
+                    val line = LinearLayout(this)
+                    line.gravity = Gravity.CENTER_VERTICAL
+                    line.setPadding(0, dp(3), 0, dp(3))
+                    line.addView(dot(change.optInt("color", DIM)), LinearLayout.LayoutParams(dp(8), dp(8)).also { it.marginEnd = dp(8) })
+                    line.addView(words("${change.getString("name")} $what", 14f, DIM), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                    line.addView(words(clock.format(Date(change.getLong("time"))), 12f, DIM).also { it.gravity = Gravity.END },
+                        LinearLayout.LayoutParams(dp(84), WRAP_CONTENT))
+                    inner.addView(line)
+                    continue
+                }
                 val by = change.getLong("by")
                 val amount = (if (by > 0) "+$by" else "\u2212${-by}") + if (change.optBoolean("undo")) " (undo)" else ""
                 val line = LinearLayout(this)
@@ -635,17 +707,6 @@ class MainActivity : Activity() {
         showRecent()
         list.removeAllViews()
         marks.clear()
-        removed?.let { (at, player) ->
-            val undo = button("Undo ${if (removedWasOut) "out" else "delete"}: ${player.name}")
-            undo.setOnClickListener {
-                if (players.none { it.id == player.id }) players.add(at.coerceAtMost(players.size), player)
-                bench.remove(player.id.toString())
-                removed = null
-                save()
-                drawList()
-            }
-            list.addView(undo, spaced(dp(32)))
-        }
         if (players.isEmpty()) {
             val none = words("No players yet", 16f, DIM)
             none.gravity = Gravity.CENTER
@@ -653,6 +714,7 @@ class MainActivity : Activity() {
         }
         players.forEach { list.addView(card(it), spaced(WRAP_CONTENT).also { p -> p.bottomMargin = dp(6) }) }
         showLeader()
+        showBack()
     }
 
     private fun card(player: Player): View {
@@ -677,35 +739,18 @@ class MainActivity : Activity() {
         top.addView(who, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         val total = words(player.total.toString(), 28f, player.color, true)
         top.addView(total, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).also { it.marginStart = dp(8) })
-        val trash = trash("Delete ${player.name}")
-        confirmFirst(trash) {
-            val at = players.indexOf(player)
-            if (at >= 0) {
-                players.removeAt(at)
-                removed = at to player
-                removedWasOut = false
-                save()
-                drawList()
-            }
-        }
         val out = button("Out", 13f)
         out.setPadding(dp(10), 0, dp(10), 0)
         out.contentDescription = "Take ${player.name} out of the game"
+        var outArmed = false
         out.setOnClickListener {
-            val at = players.indexOf(player)
-            if (at >= 0) {
-                // Kept in the saved players, so they can be added back.
-                if (saved.none { it.id == player.id }) saved.add(Saved(player.id, player.name, player.color))
-                bench.put(player.id.toString(), player.total)
-                players.removeAt(at)
-                removed = at to player
-                removedWasOut = true
-                save()
-                drawList()
-            }
+            if (!outArmed) {
+                outArmed = true
+                out.text = "Confirm"
+                out.background = press(Color.parseColor("#6E2F2F"))
+            } else takeOut(player)
         }
         top.addView(out, LinearLayout.LayoutParams(WRAP_CONTENT, dp(34)).also { it.marginStart = dp(8) })
-        top.addView(trash, LinearLayout.LayoutParams(dp(34), dp(34)).also { it.marginStart = dp(8) })
         card.addView(top, LinearLayout.LayoutParams(MATCH_PARENT, dp(40)))
 
         val row = LinearLayout(this)
@@ -825,12 +870,15 @@ class MainActivity : Activity() {
     }
 
     private fun useType(id: Long) {
+        // Keep this board before loading the other one.
+        save()
         typeId = id
+        loadBoard()
         targetField.setText(target.toString())
         targetField.clearFocus()
         save()
         drawHead()
-        showWinner()
+        drawList()
     }
 
     /** Switch, add, rename or delete game types. */
@@ -927,14 +975,6 @@ class MainActivity : Activity() {
         box.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
         box.show()
         field.requestFocus()
-    }
-
-    /** Puts a player on the board, with their score if they were taken out this game. */
-    private fun join(player: Player) {
-        player.total = bench.optLong(player.id.toString())
-        bench.remove(player.id.toString())
-        if (removed?.second?.id == player.id) removed = null
-        players.add(player)
     }
 
     /** Saved players not on the board yet, plus a way to make a new one. */
@@ -1084,8 +1124,8 @@ class MainActivity : Activity() {
         }
         val kept = JSONArray()
         saved.forEach { kept.put(JSONObject().put("id", it.id).put("name", it.name).put("color", it.color)) }
-        prefs().edit().putString("players", all.toString()).putString("saved", kept.toString())
-            .putString("history", history.toString()).putString("bench", bench.toString()).putString("types", JSONArray(types.map {
+        prefs().edit().putString("players_$typeId", all.toString()).putString("saved", kept.toString())
+            .putString("history_$typeId", history.toString()).putString("outs_$typeId", JSONArray(outs).toString()).putString("types", JSONArray(types.map {
                 JSONObject().put("id", it.id).put("name", it.name).put("target", it.target)
             }).toString()).putLong("type", typeId).putBoolean("screenOn", screenOn).apply()
     }
@@ -1099,19 +1139,36 @@ class MainActivity : Activity() {
         if (types.isEmpty()) types.add(GameType(1L, "Game 1"))
         typeId = prefs().getLong("type", types[0].id)
         screenOn = prefs().getBoolean("screenOn", false)
-        history = JSONArray(prefs().getString("history", null) ?: "[]")
-        bench = JSONObject(prefs().getString("bench", null) ?: "{}")
         val kept = JSONArray(prefs().getString("saved", null) ?: "[]")
         for (i in 0 until kept.length()) {
             val p = kept.getJSONObject(i)
             saved.add(Saved(p.getLong("id"), p.getString("name"), p.getInt("color")))
         }
-        val all = JSONArray(prefs().getString("players", null) ?: "[]")
+        loadBoard()
+    }
+
+    /** The picked type's players, history and removals. A new type starts empty. */
+    private fun loadBoard() {
+        // Before types had their own boards there was one, which goes to the type then picked.
+        val old = !prefs().contains("players_$typeId") && prefs().contains("players")
+        fun read(key: String) = prefs().getString(if (old) key else "${key}_$typeId", null) ?: "[]"
+        history = JSONArray(read("history"))
+        val left = JSONArray(read("outs"))
+        outs = MutableList(left.length()) { left.getJSONObject(it) }
+        players.clear()
+        val all = JSONArray(read("players"))
         for (i in 0 until all.length()) {
             val p = all.getJSONObject(i)
             // Players from before colors get one, and an id, here.
-            players.add(Player(p.getString("name"), p.getLong("total"), p.getLong("pending"), p.optLong("last"),
-                p.optInt("color", COLORS[i % COLORS.size]), p.optLong("id", i + 1L)))
+            val player = Player(p.getString("name"), p.getLong("total"), p.getLong("pending"), p.optLong("last"),
+                p.optInt("color", COLORS[i % COLORS.size]), p.optLong("id", i + 1L))
+            // A rename or new color made under another type carries over.
+            saved.firstOrNull { it.id == player.id }?.let { player.name = it.name; player.color = it.color }
+            players.add(player)
+        }
+        if (old) {
+            save()
+            prefs().edit().remove("players").remove("history").apply()
         }
     }
 
