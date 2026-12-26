@@ -289,20 +289,44 @@ class MainActivity : Activity() {
         Toast.makeText(this, "Game saved to log", Toast.LENGTH_SHORT).show()
     }
 
-    private class Tally(var color: Int, var games: Int = 0, var wins: Int = 0, var points: Long = 0)
+    private class Tally(
+        var color: Int, var games: Int = 0, var wins: Int = 0, var points: Long = 0,
+        var addPoints: Long = 0, var adds: Int = 0
+    )
 
-    /** Games, wins and average score for everyone in the game log. A tie for first is a win for each. */
+    /** The points added in a game, by name. Subtractions never count, and an undone addition is taken out. */
+    private fun additions(history: JSONArray): Map<String, List<Long>> {
+        val added = mutableMapOf<String, MutableList<Long>>()
+        for (i in 0 until history.length()) {
+            val change = history.getJSONObject(i)
+            val by = change.getLong("by")
+            val mine = added.getOrPut(change.getString("name")) { mutableListOf() }
+            if (change.optBoolean("undo")) {
+                if (by < 0) mine.lastIndexOf(-by).takeIf { it >= 0 }?.let { mine.removeAt(it) }
+            } else if (by > 0) mine.add(by)
+        }
+        return added
+    }
+
+    /** Everyone's record over the game log. A tie for first is a win for each. */
     private fun showStats() {
         val tallies = linkedMapOf<String, Tally>()
         val log = savedLog()
         for (i in 0 until log.length()) {
-            val rows = rows(log.getJSONObject(i))
+            val game = log.getJSONObject(i)
+            val rows = rows(game)
+            val history = game.optJSONArray("history") ?: JSONArray()
+            val added = additions(history)
             val best = rows.maxOfOrNull { it.getLong("total") }
             rows.forEach {
                 val tally = tallies.getOrPut(it.getString("name")) { Tally(DIM) }
                 tally.color = it.optInt("color", DIM)
                 tally.games++
-                tally.points += it.getLong("total")
+                // A game saved without a history only has its final score to go on.
+                val mine = added[it.getString("name")].orEmpty()
+                tally.points += if (history.length() == 0) it.getLong("total") else mine.sum()
+                tally.addPoints += mine.sum()
+                tally.adds += mine.size
                 if (it.getLong("total") == best) tally.wins++
             }
         }
@@ -328,17 +352,29 @@ class MainActivity : Activity() {
             card.background = box(CARD).also { it.setStroke(dp(2), tally.color) }
             card.setPadding(dp(12), dp(8), dp(12), dp(10))
             card.addView(words(name, 19f, TEXT, true))
-            val line = LinearLayout(this)
-            val average = String.format(Locale.US, "%.1f", tally.points.toDouble() / tally.games)
-            listOf("Games" to "${tally.games}", "Wins" to "${tally.wins}", "Average score" to average).forEach { (label, value) ->
-                val cell = LinearLayout(this)
-                cell.orientation = LinearLayout.VERTICAL
-                cell.gravity = Gravity.CENTER
-                cell.addView(words(value, 24f, tally.color, true).also { it.gravity = Gravity.CENTER })
-                cell.addView(words(label, 12f, DIM).also { it.gravity = Gravity.CENTER })
-                line.addView(cell, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            fun decimal(n: Double) = String.format(Locale.US, "%.1f", n)
+            fun line(vararg cells: Pair<String, String>) {
+                val line = LinearLayout(this)
+                line.isBaselineAligned = false
+                cells.forEach { (label, value) ->
+                    val cell = LinearLayout(this)
+                    cell.orientation = LinearLayout.VERTICAL
+                    cell.addView(words(value, 22f, tally.color, true).also { it.gravity = Gravity.CENTER },
+                        LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                    cell.addView(words(label, 12f, DIM).also { it.gravity = Gravity.CENTER },
+                        LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                    line.addView(cell, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                }
+                card.addView(line, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(6) })
             }
-            card.addView(line, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(6) })
+            line(
+                "Games" to "${tally.games}", "Wins" to "${tally.wins}", "Losses" to "${tally.games - tally.wins}",
+                "Win rate" to "${Math.round(tally.wins * 100.0 / tally.games)}%"
+            )
+            line(
+                "Average score" to decimal(tally.points.toDouble() / tally.games),
+                "Average per add" to if (tally.adds == 0) "\u2013" else decimal(tally.addPoints.toDouble() / tally.adds)
+            )
             all.addView(card, spaced(WRAP_CONTENT))
         }
         val close = button("Close")
