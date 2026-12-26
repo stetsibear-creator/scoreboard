@@ -491,7 +491,16 @@ class MainActivity : Activity() {
         val when_ = SimpleDateFormat("MMM d, yyyy, h:mm a", Locale.US).format(Date(game.getLong("time")))
         top.addView(words(when_, 14f, DIM), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         val trash = trash("Delete game from $when_")
-        trash.setOnClickListener { delete() }
+        // First tap turns it into a red X, the second one deletes.
+        var armed = false
+        trash.setOnClickListener {
+            if (armed) delete()
+            else {
+                armed = true
+                trash.setImageResource(R.drawable.ic_x)
+                trash.contentDescription = "Confirm delete game from $when_"
+            }
+        }
         top.addView(trash, LinearLayout.LayoutParams(dp(38), dp(38)))
         card.addView(top)
 
