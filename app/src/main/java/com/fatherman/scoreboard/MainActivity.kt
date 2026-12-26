@@ -2,6 +2,7 @@ package com.fatherman.scoreboard
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -32,6 +33,9 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private val BG = Color.parseColor("#12161B")
 private val CARD = Color.parseColor("#1A2027")
@@ -49,6 +53,8 @@ class MainActivity : Activity() {
     private var removed: Pair<Int, Player>? = null
     private lateinit var head: LinearLayout
     private lateinit var list: LinearLayout
+    private lateinit var end: TextView
+    private var endArmed = false
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -76,6 +82,18 @@ class MainActivity : Activity() {
         add.setOnClickListener { askName("New player", "") { players.add(Player(it)); save(); drawList() } }
         root.addView(add, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).also { it.topMargin = dp(10) })
 
+        end = button("End game", 20f)
+        end.setOnClickListener {
+            if (!canEnd()) return@setOnClickListener
+            if (!endArmed) {
+                endArmed = true
+                showEnd()
+            } else {
+                endGame()
+            }
+        }
+        root.addView(end, LinearLayout.LayoutParams(MATCH_PARENT, dp(68)).also { it.topMargin = dp(10) })
+
         setContentView(root)
         drawList()
     }
@@ -86,9 +104,147 @@ class MainActivity : Activity() {
         Version.check(this) { runOnUiThread { drawHead() } }
     }
 
+    private fun canEnd() = players.any { it.total != 0L }
+
+    /** Any change to the board takes the button back to its first tap. */
+    private fun resetEnd() {
+        endArmed = false
+        showEnd()
+    }
+
+    private fun showEnd() {
+        end.text = when {
+            !endArmed -> "End game"
+            players.any { it.pending != 0L } -> "Confirm (amounts not added are dropped)"
+            else -> "Confirm end game"
+        }
+        end.textSize = if (endArmed) 17f else 20f
+        end.background = press(if (endArmed) YES else RAISED)
+        end.alpha = if (canEnd()) 1f else 0.45f
+    }
+
+    private fun savedLog() =
+        JSONArray(getSharedPreferences("scores", Context.MODE_PRIVATE).getString("log", null) ?: "[]")
+
+    private fun saveLog(log: JSONArray) =
+        getSharedPreferences("scores", Context.MODE_PRIVATE).edit().putString("log", log.toString()).apply()
+
+    private fun endGame() {
+        val scores = JSONArray()
+        players.forEach { scores.put(JSONObject().put("name", it.name).put("total", it.total)) }
+        saveLog(savedLog().put(JSONObject().put("time", System.currentTimeMillis()).put("players", scores)))
+        players.forEach {
+            it.total = 0
+            it.pending = 0
+            it.last = 0
+        }
+        removed = null
+        save()
+        drawList()
+        Toast.makeText(this, "Game saved to log", Toast.LENGTH_SHORT).show()
+    }
+
+    /** Every finished game, newest first. */
+    private fun showLog() {
+        val dialog = Dialog(this, R.style.App)
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setPadding(dp(14), dp(12), dp(14), dp(12))
+        root.addView(words("Game log", 26f, TEXT, true))
+        val games = LinearLayout(this)
+        games.orientation = LinearLayout.VERTICAL
+        val scroll = ScrollView(this)
+        scroll.isVerticalFadingEdgeEnabled = true
+        scroll.setFadingEdgeLength(dp(28))
+        scroll.addView(games)
+        root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).also { it.topMargin = dp(10) })
+        val close = button("Close")
+        close.setOnClickListener { dialog.dismiss() }
+        root.addView(close, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).also { it.topMargin = dp(10) })
+
+        var gone: Pair<Int, JSONObject>? = null
+        fun draw() {
+            games.removeAllViews()
+            val log = savedLog()
+            val all = MutableList(log.length()) { log.getJSONObject(it) }
+            gone?.let { (at, game) ->
+                val undo = button("Undo delete")
+                undo.setOnClickListener {
+                    all.add(at.coerceAtMost(all.size), game)
+                    saveLog(JSONArray(all))
+                    gone = null
+                    draw()
+                }
+                games.addView(undo, spaced(dp(44)))
+            }
+            if (all.isEmpty()) {
+                val none = words("No finished games yet", 16f, DIM)
+                none.gravity = Gravity.CENTER
+                games.addView(none, spaced(dp(80)))
+            }
+            for (i in all.indices.reversed()) {
+                games.addView(gameCard(all[i]) {
+                    gone = i to all.removeAt(i)
+                    saveLog(JSONArray(all))
+                    draw()
+                }, spaced(WRAP_CONTENT))
+            }
+        }
+        draw()
+        dialog.setContentView(root)
+        dialog.show()
+        dialog.window?.setLayout(MATCH_PARENT, MATCH_PARENT)
+    }
+
+    private fun gameCard(game: JSONObject, delete: () -> Unit): View {
+        val card = LinearLayout(this)
+        card.orientation = LinearLayout.VERTICAL
+        card.background = box(CARD)
+        card.setPadding(dp(12), dp(8), dp(12), dp(10))
+
+        val top = LinearLayout(this)
+        top.gravity = Gravity.CENTER_VERTICAL
+        val when_ = SimpleDateFormat("MMM d, yyyy, h:mm a", Locale.US).format(Date(game.getLong("time")))
+        top.addView(words(when_, 14f, DIM), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val trash = trash("Delete game from $when_")
+        trash.setOnClickListener { delete() }
+        top.addView(trash, LinearLayout.LayoutParams(dp(38), dp(38)))
+        card.addView(top)
+
+        val scores = game.getJSONArray("players")
+        val rows = List(scores.length()) { scores.getJSONObject(it) }.sortedByDescending { it.getLong("total") }
+        // A tie for the most points highlights everyone in it.
+        val best = rows.firstOrNull()?.getLong("total")
+        rows.forEach {
+            val won = it.getLong("total") == best
+            val row = LinearLayout(this)
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(dp(10), dp(6), dp(10), dp(6))
+            if (won) row.background = box(YES)
+            val name = if (won) "${it.getString("name")}  \u2605 Winner" else it.getString("name")
+            row.addView(words(name, 17f, TEXT, won), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            row.addView(words(it.getLong("total").toString(), 20f, TEXT, true))
+            card.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { p -> p.topMargin = dp(4) })
+        }
+        return card
+    }
+
+    private fun trash(says: String) = ImageView(this).apply {
+        setImageResource(R.drawable.ic_trash)
+        scaleType = ImageView.ScaleType.CENTER
+        background = press(RAISED)
+        contentDescription = says
+    }
+
     private fun drawHead() {
         head.removeAllViews()
-        head.addView(words("Scoreboard", 26f, TEXT, true))
+        val title = LinearLayout(this)
+        title.gravity = Gravity.CENTER_VERTICAL
+        title.addView(words("Scoreboard", 26f, TEXT, true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val log = button("Game log")
+        log.setOnClickListener { showLog() }
+        title.addView(log, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)))
+        head.addView(title)
         val mine = Version.mine(this)
         val newest = Version.newest(this)
         head.addView(words(Version.label(mine, newest), 14f, DIM))
@@ -113,6 +269,7 @@ class MainActivity : Activity() {
     }
 
     private fun drawList() {
+        resetEnd()
         list.removeAllViews()
         removed?.let { (at, player) ->
             val undo = button("Undo delete: ${player.name}")
@@ -147,11 +304,7 @@ class MainActivity : Activity() {
         top.addView(name, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         val total = words(player.total.toString(), 34f, TEXT, true)
         top.addView(total, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).also { it.marginStart = dp(8) })
-        val trash = ImageView(this)
-        trash.setImageResource(R.drawable.ic_trash)
-        trash.scaleType = ImageView.ScaleType.CENTER
-        trash.background = press(RAISED)
-        trash.contentDescription = "Delete ${player.name}"
+        val trash = trash("Delete ${player.name}")
         trash.setOnClickListener {
             val at = players.indexOf(player)
             if (at >= 0) {
@@ -199,6 +352,7 @@ class MainActivity : Activity() {
                 total.text = player.total.toString()
                 save()
                 showUndo()
+                resetEnd()
             }
         }
         fun show() {
@@ -214,6 +368,7 @@ class MainActivity : Activity() {
                 armed = false   // a changed amount has to be confirmed again
                 save()
                 show()
+                resetEnd()
             }
         })
         fun step(by: Int) {
@@ -235,6 +390,7 @@ class MainActivity : Activity() {
                 total.text = player.total.toString()
                 field.setText("0")
                 field.clearFocus()
+                resetEnd()
                 (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
                     .hideSoftInputFromWindow(field.windowToken, 0)
             }
