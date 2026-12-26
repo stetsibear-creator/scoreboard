@@ -42,7 +42,7 @@ private val TEXT = Color.parseColor("#E6EAEE")
 private val DIM = Color.parseColor("#8C96A1")
 private val YES = Color.parseColor("#2F5B43")
 
-class Player(var name: String, var total: Long = 0, var pending: Long = 0)
+class Player(var name: String, var total: Long = 0, var pending: Long = 0, var last: Long = 0)
 
 class MainActivity : Activity() {
     private val players = mutableListOf<Player>()
@@ -180,6 +180,27 @@ class MainActivity : Activity() {
         field.setPadding(0, 0, 0, 0)
         val add = button("Add")
         var armed = false
+        // Takes back this player's last confirmed change. Also asks for a second tap.
+        val undo = button("")
+        var undoArmed = false
+        fun showUndo() {
+            undo.text = if (undoArmed) "Confirm" else "Undo ${if (player.last > 0) "+" else "\u2212"}${kotlin.math.abs(player.last)}"
+            undo.background = press(if (undoArmed) YES else RAISED)
+            undo.visibility = if (player.last == 0L) View.GONE else View.VISIBLE
+        }
+        undo.setOnClickListener {
+            if (!undoArmed) {
+                undoArmed = true
+                showUndo()
+            } else {
+                player.total -= player.last
+                player.last = 0
+                undoArmed = false
+                total.text = player.total.toString()
+                save()
+                showUndo()
+            }
+        }
         fun show() {
             add.text = if (armed) "Confirm" else "Add"
             add.background = press(if (armed) YES else RAISED)
@@ -208,6 +229,9 @@ class MainActivity : Activity() {
                 show()
             } else {
                 player.total += player.pending
+                player.last = player.pending
+                undoArmed = false
+                showUndo()
                 total.text = player.total.toString()
                 field.setText("0")
                 field.clearFocus()
@@ -216,11 +240,13 @@ class MainActivity : Activity() {
             }
         }
         show()
+        showUndo()
         row.addView(minus, LinearLayout.LayoutParams(dp(56), dp(48)))
         row.addView(field, LinearLayout.LayoutParams(0, dp(48), 1f).also { it.marginStart = dp(6) })
         row.addView(plus, LinearLayout.LayoutParams(dp(56), dp(48)).also { it.marginStart = dp(6) })
         row.addView(add, LinearLayout.LayoutParams(dp(96), dp(48)).also { it.marginStart = dp(10) })
         card.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(8) })
+        card.addView(undo, LinearLayout.LayoutParams(MATCH_PARENT, dp(40)).also { it.topMargin = dp(8) })
         return card
     }
 
@@ -247,7 +273,7 @@ class MainActivity : Activity() {
 
     private fun save() {
         val all = JSONArray()
-        players.forEach { all.put(JSONObject().put("name", it.name).put("total", it.total).put("pending", it.pending)) }
+        players.forEach { all.put(JSONObject().put("name", it.name).put("total", it.total).put("pending", it.pending).put("last", it.last)) }
         getSharedPreferences("scores", Context.MODE_PRIVATE).edit().putString("players", all.toString()).apply()
     }
 
@@ -256,7 +282,7 @@ class MainActivity : Activity() {
         val all = JSONArray(text)
         for (i in 0 until all.length()) {
             val p = all.getJSONObject(i)
-            players.add(Player(p.getString("name"), p.getLong("total"), p.getLong("pending")))
+            players.add(Player(p.getString("name"), p.getLong("total"), p.getLong("pending"), p.optLong("last")))
         }
     }
 
