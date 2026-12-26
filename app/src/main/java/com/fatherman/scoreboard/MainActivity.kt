@@ -78,6 +78,7 @@ class MainActivity : Activity() {
     private lateinit var targetField: EditText
     private lateinit var screenButton: TextView
     private lateinit var banner: TextView
+    private lateinit var recent: LinearLayout
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -85,7 +86,7 @@ class MainActivity : Activity() {
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setPadding(dp(14), dp(12), dp(14), dp(12))
+        root.setPadding(dp(10), dp(6), dp(10), dp(6))
         // Lets the screen take focus, so the keyboard does not open on its own.
         root.isFocusableInTouchMode = true
 
@@ -102,7 +103,12 @@ class MainActivity : Activity() {
         targetField.imeOptions = EditorInfo.IME_ACTION_DONE
         targetField.setSelectAllOnFocus(true)
         targetField.gravity = Gravity.CENTER
-        targetField.textSize = 18f
+        targetField.textSize = 16f
+        targetField.setOnEditorActionListener { v, _, _ ->
+            v.clearFocus()
+            (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(v.windowToken, 0)
+            true
+        }
         targetField.setTextColor(TEXT)
         targetField.background = box(FIELD)
         targetField.setPadding(0, 0, 0, 0)
@@ -116,7 +122,7 @@ class MainActivity : Activity() {
                 showWinner()
             }
         })
-        options.addView(targetField, LinearLayout.LayoutParams(dp(72), dp(40)).also { it.marginStart = dp(8) })
+        options.addView(targetField, LinearLayout.LayoutParams(dp(64), dp(34)).also { it.marginStart = dp(8) })
         options.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         screenButton = button("")
         screenButton.setOnClickListener {
@@ -124,13 +130,20 @@ class MainActivity : Activity() {
             save()
             applyScreen()
         }
-        options.addView(screenButton, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)))
-        root.addView(options, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(10) })
+        options.addView(screenButton, LinearLayout.LayoutParams(WRAP_CONTENT, dp(34)))
+        root.addView(options, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(6) })
 
-        banner = words("", 20f, TEXT, true)
+        recent = LinearLayout(this)
+        recent.gravity = Gravity.CENTER
+        recent.isBaselineAligned = false
+        recent.background = box(CARD)
+        recent.setPadding(dp(8), dp(5), dp(8), dp(5))
+        root.addView(recent, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(6) })
+
+        banner = words("", 16f, TEXT, true)
         banner.gravity = Gravity.CENTER
-        banner.setPadding(dp(10), dp(10), dp(10), dp(10))
-        root.addView(banner, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(10) })
+        banner.setPadding(dp(8), dp(5), dp(8), dp(5))
+        root.addView(banner, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(6) })
 
         list = LinearLayout(this)
         list.orientation = LinearLayout.VERTICAL
@@ -138,13 +151,12 @@ class MainActivity : Activity() {
         scroll.isVerticalFadingEdgeEnabled = true
         scroll.setFadingEdgeLength(dp(28))
         scroll.addView(list)
-        root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).also { it.topMargin = dp(10) })
+        root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).also { it.topMargin = dp(6) })
 
-        val add = button("+ Add player")
+        val add = button("+ Player")
         add.setOnClickListener { pickPlayer() }
-        root.addView(add, LinearLayout.LayoutParams(MATCH_PARENT, dp(48)).also { it.topMargin = dp(10) })
 
-        end = button("End game", 20f)
+        end = button("End game", 19f)
         end.setOnClickListener {
             if (!canEnd()) return@setOnClickListener
             if (!endArmed) {
@@ -154,7 +166,11 @@ class MainActivity : Activity() {
                 endGame()
             }
         }
-        root.addView(end, LinearLayout.LayoutParams(MATCH_PARENT, dp(68)).also { it.topMargin = dp(10) })
+        val bottom = LinearLayout(this)
+        bottom.isBaselineAligned = false
+        bottom.addView(add, LinearLayout.LayoutParams(0, dp(54), 1f))
+        bottom.addView(end, LinearLayout.LayoutParams(0, dp(54), 2f).also { it.marginStart = dp(8) })
+        root.addView(bottom, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(6) })
 
         setContentView(root)
         applyScreen()
@@ -198,11 +214,37 @@ class MainActivity : Activity() {
         screenButton.setTextColor(Color.parseColor(if (screenOn) "#8DBB9A" else "#C98B8B"))
     }
 
+    /** The last change. After a subtraction, the one before it too. Never more than two. */
+    private fun showRecent() {
+        recent.removeAllViews()
+        val count = history.length()
+        recent.visibility = if (count == 0) View.GONE else View.VISIBLE
+        if (count == 0) return
+        val both = count > 1 && history.getJSONObject(count - 1).getLong("by") < 0
+        for (n in 0 until if (both) 2 else 1) {
+            val change = history.getJSONObject(count - 1 - n)
+            val by = change.getLong("by")
+            val amount = if (by > 0) "+$by" else "\u2212${-by}"
+            val cell = LinearLayout(this)
+            cell.gravity = Gravity.CENTER
+            cell.addView(words(if (n == 0) "Last " else "Before ", 12f, DIM))
+            cell.addView(dot(change.optInt("color", DIM)), LinearLayout.LayoutParams(dp(8), dp(8)).also { it.marginEnd = dp(5) })
+            val name = words(change.getString("name"), 14f, TEXT)
+            name.maxLines = 1
+            name.ellipsize = TextUtils.TruncateAt.END
+            name.maxWidth = dp(if (both) 72 else 200)
+            cell.addView(name)
+            cell.addView(words(" $amount", 17f, Color.parseColor(if (by > 0) "#8DBB9A" else "#C98B8B"), true))
+            recent.addView(cell, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }
+    }
+
     private fun record(player: Player, by: Long, undo: Boolean) {
         history.put(JSONObject().put("id", player.id).put("name", player.name).put("by", by)
             .put("total", player.total).put("color", player.color).put("undo", undo)
             .put("time", System.currentTimeMillis()))
         save()
+        showRecent()
     }
 
     /** Any change to the board takes the button back to its first tap. */
@@ -217,7 +259,7 @@ class MainActivity : Activity() {
             players.any { it.pending != 0L } -> "Confirm (amounts not added are dropped)"
             else -> "Confirm end game"
         }
-        end.textSize = if (endArmed) 17f else 20f
+        end.textSize = if (endArmed) 14f else 19f
         end.background = press(if (endArmed) YES else RAISED)
         end.alpha = if (canEnd()) 1f else 0.45f
     }
@@ -475,17 +517,17 @@ class MainActivity : Activity() {
         head.removeAllViews()
         val title = LinearLayout(this)
         title.gravity = Gravity.CENTER_VERTICAL
-        title.addView(words("Scoreboard", 26f, TEXT, true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        title.addView(words("Scoreboard", 20f, TEXT, true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         val log = button("Game log")
         log.setOnClickListener { showLog() }
         val stats = button("Stats")
         stats.setOnClickListener { showStats() }
-        title.addView(stats, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)).also { it.marginEnd = dp(8) })
-        title.addView(log, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)))
+        title.addView(stats, LinearLayout.LayoutParams(WRAP_CONTENT, dp(36)).also { it.marginEnd = dp(8) })
+        title.addView(log, LinearLayout.LayoutParams(WRAP_CONTENT, dp(36)))
         head.addView(title)
         val mine = Version.mine(this)
         val newest = Version.newest(this)
-        head.addView(words(Version.label(mine, newest), 14f, DIM))
+        head.addView(words(Version.label(mine, newest), 12f, DIM))
         if (!Version.old(mine, newest)) return
 
         val line = LinearLayout(this)
@@ -493,8 +535,8 @@ class MainActivity : Activity() {
         update.setOnClickListener { open(Intent(Intent.ACTION_VIEW, Uri.parse(Version.download(newest)))) }
         val security = button("Security and privacy")
         security.setOnClickListener { open(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
-        line.addView(update, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)))
-        line.addView(security, LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)).also { it.marginStart = dp(8) })
+        line.addView(update, LinearLayout.LayoutParams(WRAP_CONTENT, dp(34)))
+        line.addView(security, LinearLayout.LayoutParams(WRAP_CONTENT, dp(34)).also { it.marginStart = dp(8) })
         head.addView(line, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).also { it.topMargin = dp(6) })
     }
 
@@ -509,6 +551,7 @@ class MainActivity : Activity() {
     private fun drawList() {
         resetEnd()
         showWinner()
+        showRecent()
         list.removeAllViews()
         marks.clear()
         removed?.let { (at, player) ->
@@ -519,14 +562,14 @@ class MainActivity : Activity() {
                 save()
                 drawList()
             }
-            list.addView(undo, spaced(dp(44)))
+            list.addView(undo, spaced(dp(32)))
         }
         if (players.isEmpty()) {
             val none = words("No players yet", 16f, DIM)
             none.gravity = Gravity.CENTER
             list.addView(none, spaced(dp(80)))
         }
-        players.forEach { list.addView(card(it), spaced(WRAP_CONTENT)) }
+        players.forEach { list.addView(card(it), spaced(WRAP_CONTENT).also { p -> p.bottomMargin = dp(6) }) }
         showLeader()
     }
 
@@ -534,23 +577,23 @@ class MainActivity : Activity() {
         val card = LinearLayout(this)
         card.orientation = LinearLayout.VERTICAL
         card.background = box(CARD).also { it.setStroke(dp(2), player.color) }
-        card.setPadding(dp(12), dp(8), dp(12), dp(12))
+        card.setPadding(dp(8), dp(4), dp(8), dp(8))
 
         val top = LinearLayout(this)
         top.gravity = Gravity.CENTER_VERTICAL
-        top.addView(dot(player.color), LinearLayout.LayoutParams(dp(14), dp(14)).also { it.marginEnd = dp(10) })
-        val name = words(player.name, 19f, TEXT, true)
-        name.maxLines = 2
+        top.addView(dot(player.color), LinearLayout.LayoutParams(dp(12), dp(12)).also { it.marginEnd = dp(8) })
+        val name = words(player.name, 16f, TEXT, true)
+        name.maxLines = 1
         name.ellipsize = TextUtils.TruncateAt.END
         name.setOnClickListener { editPlayer(player) }
         val who = LinearLayout(this)
         who.orientation = LinearLayout.VERTICAL
         who.addView(name, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        val mark = words("\u265B Leader", 13f, player.color, true)
+        val mark = words("\u265B Leader", 11f, player.color, true)
         marks.add(player to mark)
         who.addView(mark)
         top.addView(who, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        val total = words(player.total.toString(), 40f, player.color, true)
+        val total = words(player.total.toString(), 28f, player.color, true)
         top.addView(total, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).also { it.marginStart = dp(8) })
         val trash = trash("Delete ${player.name}")
         trash.setOnClickListener {
@@ -562,12 +605,14 @@ class MainActivity : Activity() {
                 drawList()
             }
         }
-        top.addView(trash, LinearLayout.LayoutParams(dp(38), dp(38)).also { it.marginStart = dp(12) })
-        card.addView(top)
+        top.addView(trash, LinearLayout.LayoutParams(dp(34), dp(34)).also { it.marginStart = dp(8) })
+        card.addView(top, LinearLayout.LayoutParams(MATCH_PARENT, dp(40)))
 
         val row = LinearLayout(this)
-        val minus = button("\u2212", 24f)
-        val plus = button("+", 24f)
+        // Baseline lining-up pushed the box and Add down, cutting off their bottom edge.
+        row.isBaselineAligned = false
+        val minus = button("\u2212", 20f)
+        val plus = button("+", 20f)
         val field = EditText(this)
         field.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
         field.filters = arrayOf(InputFilter.LengthFilter(7))
@@ -575,7 +620,8 @@ class MainActivity : Activity() {
         field.setText(player.pending.toString())
         field.setSelectAllOnFocus(true)
         field.gravity = Gravity.CENTER
-        field.textSize = 20f
+        field.textSize = 17f
+        field.includeFontPadding = false
         field.setTextColor(TEXT)
         field.background = box(FIELD)
         field.setPadding(0, 0, 0, 0)
@@ -649,12 +695,15 @@ class MainActivity : Activity() {
         }
         show()
         showUndo()
-        row.addView(minus, LinearLayout.LayoutParams(dp(56), dp(48)))
-        row.addView(field, LinearLayout.LayoutParams(0, dp(48), 1f).also { it.marginStart = dp(6) })
-        row.addView(plus, LinearLayout.LayoutParams(dp(56), dp(48)).also { it.marginStart = dp(6) })
-        row.addView(add, LinearLayout.LayoutParams(dp(96), dp(48)).also { it.marginStart = dp(10) })
-        card.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(8) })
-        card.addView(undo, LinearLayout.LayoutParams(MATCH_PARENT, dp(40)).also { it.topMargin = dp(8) })
+        row.addView(minus, LinearLayout.LayoutParams(dp(56), dp(40)))
+        row.addView(field, LinearLayout.LayoutParams(0, dp(40), 1f).also { it.marginStart = dp(6) })
+        row.addView(plus, LinearLayout.LayoutParams(dp(56), dp(40)).also { it.marginStart = dp(6) })
+        row.addView(add, LinearLayout.LayoutParams(dp(96), dp(40)).also { it.marginStart = dp(10) })
+        card.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(4) })
+        // Undo sits up top beside the score, so it takes no line of its own.
+        undo.textSize = 12f
+        undo.setPadding(dp(8), 0, dp(8), 0)
+        top.addView(undo, 2, LinearLayout.LayoutParams(WRAP_CONTENT, dp(34)).also { it.marginEnd = dp(8) })
         return card
     }
 
