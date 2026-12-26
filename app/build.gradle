@@ -1,0 +1,45 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+def build = (project.findProperty('vc') ?: '1').toString().toInteger()
+
+android {
+    namespace 'com.fatherman.scoreboard'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.fatherman.scoreboard"
+        minSdk 30
+        targetSdk 34
+        versionCode build
+        versionName "${build.intdiv(10)}.${build % 10}"   // build 10 shows as v 1.0
+    }
+
+    signingConfigs {
+        debug {
+            // Fixed key so every build can update the previous install.
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.debug
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions { jvmTarget = '17' }
+
+    lint { checkReleaseBuilds false }
+}
