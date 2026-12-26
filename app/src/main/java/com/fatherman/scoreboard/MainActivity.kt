@@ -72,6 +72,9 @@ class MainActivity : Activity() {
     private var endArmed = false
     private val saved = mutableListOf<Saved>()
     private var history = JSONArray()
+    /** Scores of players taken out of this game, by id, in case they come back. */
+    private var bench = JSONObject()
+    private var removedWasOut = false
     private var target = DEFAULT_TARGET
     private var screenOn = false
     private val marks = mutableListOf<Pair<Player, TextView>>()
@@ -273,9 +276,16 @@ class MainActivity : Activity() {
     private fun endGame() {
         val scores = JSONArray()
         players.forEach { scores.put(JSONObject().put("name", it.name).put("total", it.total).put("color", it.color)) }
+        val here = players.map { it.id }.toSet()
+        val kept = JSONArray()
+        for (i in 0 until history.length()) {
+            val change = history.getJSONObject(i)
+            if (change.optLong("id") in here) kept.put(change)
+        }
         saveLog(savedLog().put(JSONObject().put("time", System.currentTimeMillis()).put("players", scores)
-            .put("target", target).put("history", history)))
+            .put("target", target).put("history", kept)))
         history = JSONArray()
+        bench = JSONObject()
         players.forEach {
             it.total = 0
             it.pending = 0
@@ -491,17 +501,7 @@ class MainActivity : Activity() {
         val when_ = SimpleDateFormat("MMM d, yyyy, h:mm a", Locale.US).format(Date(game.getLong("time")))
         top.addView(words(when_, 14f, DIM), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         val trash = trash("Delete game from $when_")
-        // First tap turns it into a red X, the second one deletes.
-        var armed = false
-        trash.setOnClickListener {
-            if (armed) delete()
-            else {
-                armed = true
-                trash.setImageResource(R.drawable.ic_x)
-                trash.contentDescription = "Confirm delete game from $when_"
-            }
-        }
-        top.addView(trash, LinearLayout.LayoutParams(dp(38), dp(38)))
+        confirmFirst(trash) { delete() }
         card.addView(top)
 
         if (game.has("target")) card.addView(words("Target ${game.getLong("target")}", 13f, DIM))
@@ -549,6 +549,19 @@ class MainActivity : Activity() {
             card.addView(inner, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(4) })
         }
         return card
+    }
+
+    /** First tap turns the trash can into a red X, the second one does it. */
+    private fun confirmFirst(trash: ImageView, delete: () -> Unit) {
+        var armed = false
+        trash.setOnClickListener {
+            if (armed) delete()
+            else {
+                armed = true
+                trash.setImageResource(R.drawable.ic_x)
+                trash.contentDescription = "Confirm: ${trash.contentDescription}"
+            }
+        }
     }
 
     private fun trash(says: String) = ImageView(this).apply {
@@ -600,9 +613,10 @@ class MainActivity : Activity() {
         list.removeAllViews()
         marks.clear()
         removed?.let { (at, player) ->
-            val undo = button("Undo delete: ${player.name}")
+            val undo = button("Undo ${if (removedWasOut) "out" else "delete"}: ${player.name}")
             undo.setOnClickListener {
-                players.add(at.coerceAtMost(players.size), player)
+                if (players.none { it.id == player.id }) players.add(at.coerceAtMost(players.size), player)
+                bench.remove(player.id.toString())
                 removed = null
                 save()
                 drawList()
@@ -641,15 +655,33 @@ class MainActivity : Activity() {
         val total = words(player.total.toString(), 28f, player.color, true)
         top.addView(total, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).also { it.marginStart = dp(8) })
         val trash = trash("Delete ${player.name}")
-        trash.setOnClickListener {
+        confirmFirst(trash) {
             val at = players.indexOf(player)
             if (at >= 0) {
                 players.removeAt(at)
                 removed = at to player
+                removedWasOut = false
                 save()
                 drawList()
             }
         }
+        val out = button("Out", 13f)
+        out.setPadding(dp(10), 0, dp(10), 0)
+        out.contentDescription = "Take ${player.name} out of the game"
+        out.setOnClickListener {
+            val at = players.indexOf(player)
+            if (at >= 0) {
+                // Kept in the saved players, so they can be added back.
+                if (saved.none { it.id == player.id }) saved.add(Saved(player.id, player.name, player.color))
+                bench.put(player.id.toString(), player.total)
+                players.removeAt(at)
+                removed = at to player
+                removedWasOut = true
+                save()
+                drawList()
+            }
+        }
+        top.addView(out, LinearLayout.LayoutParams(WRAP_CONTENT, dp(34)).also { it.marginStart = dp(8) })
         top.addView(trash, LinearLayout.LayoutParams(dp(34), dp(34)).also { it.marginStart = dp(8) })
         card.addView(top, LinearLayout.LayoutParams(MATCH_PARENT, dp(40)))
 
@@ -769,6 +801,14 @@ class MainActivity : Activity() {
         setPadding(dp(18), dp(10), dp(18), 0)
     }
 
+    /** Puts a player on the board, with their score if they were taken out this game. */
+    private fun join(player: Player) {
+        player.total = bench.optLong(player.id.toString())
+        bench.remove(player.id.toString())
+        if (removed?.second?.id == player.id) removed = null
+        players.add(player)
+    }
+
     /** Saved players not on the board yet, plus a way to make a new one. */
     private fun pickPlayer() {
         if (saved.isEmpty()) {
@@ -806,7 +846,7 @@ class MainActivity : Activity() {
                 pick.alpha = if (here) 0.45f else 1f
                 pick.setOnClickListener {
                     if (!here) {
-                        players.add(Player(one.name, color = one.color, id = one.id))
+                        join(Player(one.name, color = one.color, id = one.id))
                         save()
                         drawList()
                         draw()
@@ -814,7 +854,7 @@ class MainActivity : Activity() {
                 }
                 line.addView(pick, LinearLayout.LayoutParams(0, dp(46), 1f))
                 val trash = trash("Delete saved player ${one.name}")
-                trash.setOnClickListener {
+                confirmFirst(trash) {
                     val at = saved.indexOf(one)
                     if (at >= 0) {
                         saved.removeAt(at)
@@ -884,7 +924,7 @@ class MainActivity : Activity() {
             }
             val id = player?.id ?: saved.firstOrNull { it.name.equals(name, true) }?.id ?: newId()
             if (player == null) {
-                players.add(Player(name, color = color, id = id))
+                join(Player(name, color = color, id = id))
             } else {
                 player.name = name
                 player.color = color
@@ -917,13 +957,14 @@ class MainActivity : Activity() {
         val kept = JSONArray()
         saved.forEach { kept.put(JSONObject().put("id", it.id).put("name", it.name).put("color", it.color)) }
         prefs().edit().putString("players", all.toString()).putString("saved", kept.toString())
-            .putString("history", history.toString()).putLong("target", target).putBoolean("screenOn", screenOn).apply()
+            .putString("history", history.toString()).putString("bench", bench.toString()).putLong("target", target).putBoolean("screenOn", screenOn).apply()
     }
 
     private fun load() {
         target = prefs().getLong("target", DEFAULT_TARGET)
         screenOn = prefs().getBoolean("screenOn", false)
         history = JSONArray(prefs().getString("history", null) ?: "[]")
+        bench = JSONObject(prefs().getString("bench", null) ?: "{}")
         val kept = JSONArray(prefs().getString("saved", null) ?: "[]")
         for (i in 0 until kept.length()) {
             val p = kept.getJSONObject(i)
