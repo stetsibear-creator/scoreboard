@@ -47,8 +47,6 @@ private val TEXT = Color.parseColor("#E6EAEE")
 private val DIM = Color.parseColor("#8C96A1")
 private val YES = Color.parseColor("#2F5B43")
 
-private const val DEFAULT_TARGET = 21L
-
 /** The colors a player can pick. */
 private val COLORS = listOf("#8FA9C4", "#8DBB9A", "#D4A373", "#C98B8B", "#B19CC9", "#7FBDB8", "#CDBE78", "#A8B0BA")
     .map { Color.parseColor(it) }
@@ -59,6 +57,9 @@ class Player(
     var name: String, var total: Long = 0, var pending: Long = 0, var last: Long = 0,
     var color: Int = 0, var id: Long = 0
 )
+
+/** A kind of game, with its own log and target. A target of 0 means none. */
+class GameType(var id: Long, var name: String, var target: Long = 0)
 
 /** A player kept for later games. */
 class Saved(var id: Long, var name: String, var color: Int)
@@ -75,7 +76,12 @@ class MainActivity : Activity() {
     /** Scores of players taken out of this game, by id, in case they come back. */
     private var bench = JSONObject()
     private var removedWasOut = false
-    private var target = DEFAULT_TARGET
+    private val types = mutableListOf<GameType>()
+    private var typeId = 1L
+    private fun type() = types.firstOrNull { it.id == typeId } ?: types[0]
+    private var target: Long
+        get() = type().target
+        set(value) { type().target = value }
     private var screenOn = false
     private val marks = mutableListOf<Pair<Player, TextView>>()
     private lateinit var targetField: EditText
@@ -120,7 +126,7 @@ class MainActivity : Activity() {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                target = s?.toString()?.toLongOrNull()?.takeIf { it > 0 } ?: DEFAULT_TARGET
+                target = s?.toString()?.toLongOrNull() ?: 0
                 save()
                 showWinner()
             }
@@ -199,7 +205,7 @@ class MainActivity : Activity() {
 
     private fun showWinner() {
         showLeader()
-        val reached = players.filter { it.total >= target }
+        val reached = players.filter { target > 0 && it.total >= target }
         banner.visibility = if (reached.isEmpty()) View.GONE else View.VISIBLE
         val best = reached.maxOfOrNull { it.total } ?: return
         val first = reached.filter { it.total == best }
@@ -267,11 +273,24 @@ class MainActivity : Activity() {
         end.alpha = if (canEnd()) 1f else 0.45f
     }
 
-    private fun savedLog() =
-        JSONArray(getSharedPreferences("scores", Context.MODE_PRIVATE).getString("log", null) ?: "[]")
+    /** Every saved game of every type. */
+    private fun everyGame(): List<JSONObject> {
+        val all = JSONArray(prefs().getString("log", null) ?: "[]")
+        return List(all.length()) { all.getJSONObject(it) }
+    }
 
-    private fun saveLog(log: JSONArray) =
-        getSharedPreferences("scores", Context.MODE_PRIVATE).edit().putString("log", log.toString()).apply()
+    // Games saved before there were types belong to the first one.
+    private fun typeOf(game: JSONObject) = game.optLong("type", 1L)
+
+    /** The games of the type now picked. */
+    private fun savedLog() = JSONArray(everyGame().filter { typeOf(it) == type().id })
+
+    /** Replaces the picked type's games and leaves the others alone. */
+    private fun saveLog(log: JSONArray) {
+        val all = JSONArray(everyGame().filter { typeOf(it) != type().id })
+        for (i in 0 until log.length()) all.put(log.getJSONObject(i).put("type", type().id))
+        prefs().edit().putString("log", all.toString()).apply()
+    }
 
     private fun endGame() {
         val scores = JSONArray()
@@ -292,7 +311,6 @@ class MainActivity : Activity() {
             it.last = 0
         }
         removed = null
-        targetField.setText(DEFAULT_TARGET.toString())
         targetField.clearFocus()
         save()
         drawList()
@@ -344,7 +362,7 @@ class MainActivity : Activity() {
         val dialog = Dialog(this, R.style.App)
         val root = column()
         root.setPadding(dp(14), dp(12), dp(14), dp(12))
-        root.addView(words("Player stats", 26f, TEXT, true))
+        root.addView(words("${type().name} stats", 24f, TEXT, true))
         val all = LinearLayout(this)
         all.orientation = LinearLayout.VERTICAL
         val scroll = ScrollView(this)
@@ -401,7 +419,7 @@ class MainActivity : Activity() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setPadding(dp(14), dp(12), dp(14), dp(12))
-        root.addView(words("Game log", 26f, TEXT, true))
+        root.addView(words("${type().name} log", 24f, TEXT, true))
         val picked = mutableSetOf<String>()
         val open = mutableSetOf<Long>()
         var filterOpen = false
@@ -504,7 +522,7 @@ class MainActivity : Activity() {
         confirmFirst(trash) { delete() }
         card.addView(top)
 
-        if (game.has("target")) card.addView(words("Target ${game.getLong("target")}", 13f, DIM))
+        if (game.optLong("target") > 0) card.addView(words("Target ${game.getLong("target")}", 13f, DIM))
         val rows = rows(game).sortedByDescending { it.getLong("total") }
         // A tie for the most points highlights everyone in it.
         val best = rows.firstOrNull()?.getLong("total")
@@ -575,7 +593,12 @@ class MainActivity : Activity() {
         head.removeAllViews()
         val title = LinearLayout(this)
         title.gravity = Gravity.CENTER_VERTICAL
-        title.addView(words("Scoreboard", 20f, TEXT, true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val pick = button("${type().name}  \u25BE", 18f)
+        pick.maxLines = 1
+        pick.ellipsize = TextUtils.TruncateAt.END
+        pick.contentDescription = "Change game type"
+        pick.setOnClickListener { pickType() }
+        title.addView(pick, LinearLayout.LayoutParams(0, dp(36), 1f).also { it.marginEnd = dp(8) })
         val log = button("Game log")
         log.setOnClickListener { showLog() }
         val stats = button("Stats")
@@ -801,6 +824,111 @@ class MainActivity : Activity() {
         setPadding(dp(18), dp(10), dp(18), 0)
     }
 
+    private fun useType(id: Long) {
+        typeId = id
+        targetField.setText(target.toString())
+        targetField.clearFocus()
+        save()
+        drawHead()
+        showWinner()
+    }
+
+    /** Switch, add, rename or delete game types. */
+    private fun pickType() {
+        val body = column()
+        val rows = column()
+        rows.setPadding(0, 0, 0, 0)
+        val scroll = ScrollView(this)
+        scroll.isVerticalFadingEdgeEnabled = true
+        scroll.addView(rows)
+        body.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        val create = button("+ New game type")
+        body.addView(create, LinearLayout.LayoutParams(MATCH_PARENT, dp(46)).also { it.topMargin = dp(8) })
+        val box = dialog("Game type", body).setNegativeButton("Close", null).create()
+        var deleted: Pair<Int, GameType>? = null
+        fun draw() {
+            rows.removeAllViews()
+            // Its games stay stored, so undo brings the log back too.
+            deleted?.let { (at, gone) ->
+                val undo = button("Undo delete: ${gone.name}")
+                undo.setOnClickListener {
+                    types.add(at.coerceAtMost(types.size), gone)
+                    deleted = null
+                    save()
+                    draw()
+                }
+                rows.addView(undo, spaced(dp(44)))
+            }
+            types.forEach { one ->
+                val line = LinearLayout(this)
+                line.isBaselineAligned = false
+                val use = button(if (one.id == type().id) "\u2713 ${one.name}" else one.name, 17f)
+                use.background = press(if (one.id == type().id) YES else RAISED)
+                use.setOnClickListener {
+                    useType(one.id)
+                    box.dismiss()
+                }
+                line.addView(use, LinearLayout.LayoutParams(0, dp(46), 1f))
+                val rename = button("Rename", 13f)
+                rename.setOnClickListener {
+                    box.dismiss()
+                    nameType(one)
+                }
+                line.addView(rename, LinearLayout.LayoutParams(WRAP_CONTENT, dp(46)).also { it.marginStart = dp(8) })
+                // There always has to be one.
+                if (types.size > 1) {
+                    val trash = trash("Delete ${one.name} and its game log")
+                    confirmFirst(trash) {
+                        val at = types.indexOf(one)
+                        if (at >= 0) {
+                            types.removeAt(at)
+                            deleted = at to one
+                            if (typeId == one.id) useType(types[0].id) else save()
+                            draw()
+                        }
+                    }
+                    line.addView(trash, LinearLayout.LayoutParams(dp(46), dp(46)).also { it.marginStart = dp(8) })
+                }
+                rows.addView(line, spaced(WRAP_CONTENT))
+            }
+        }
+        create.setOnClickListener {
+            box.dismiss()
+            nameType(null)
+        }
+        draw()
+        box.show()
+    }
+
+    private fun nameType(one: GameType?) {
+        val field = EditText(this)
+        field.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        field.filters = arrayOf(InputFilter.LengthFilter(24))
+        field.hint = "Title"
+        field.setText(one?.name ?: "")
+        field.setSelectAllOnFocus(true)
+        val body = column()
+        body.addView(field)
+        val box = dialog(if (one == null) "New game type" else "Rename game type", body)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                val name = field.text.toString().trim().ifEmpty { one?.name ?: "Game ${types.size + 1}" }
+                if (one == null) {
+                    val made = GameType(newId(), name)
+                    types.add(made)
+                    useType(made.id)
+                } else {
+                    one.name = name
+                    save()
+                    drawHead()
+                }
+            }
+            .create()
+        box.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        box.show()
+        field.requestFocus()
+    }
+
     /** Puts a player on the board, with their score if they were taken out this game. */
     private fun join(player: Player) {
         player.total = bench.optLong(player.id.toString())
@@ -957,11 +1085,19 @@ class MainActivity : Activity() {
         val kept = JSONArray()
         saved.forEach { kept.put(JSONObject().put("id", it.id).put("name", it.name).put("color", it.color)) }
         prefs().edit().putString("players", all.toString()).putString("saved", kept.toString())
-            .putString("history", history.toString()).putString("bench", bench.toString()).putLong("target", target).putBoolean("screenOn", screenOn).apply()
+            .putString("history", history.toString()).putString("bench", bench.toString()).putString("types", JSONArray(types.map {
+                JSONObject().put("id", it.id).put("name", it.name).put("target", it.target)
+            }).toString()).putLong("type", typeId).putBoolean("screenOn", screenOn).apply()
     }
 
     private fun load() {
-        target = prefs().getLong("target", DEFAULT_TARGET)
+        val made = JSONArray(prefs().getString("types", null) ?: "[]")
+        for (i in 0 until made.length()) {
+            val t = made.getJSONObject(i)
+            types.add(GameType(t.getLong("id"), t.getString("name"), t.getLong("target")))
+        }
+        if (types.isEmpty()) types.add(GameType(1L, "Game 1"))
+        typeId = prefs().getLong("type", types[0].id)
         screenOn = prefs().getBoolean("screenOn", false)
         history = JSONArray(prefs().getString("history", null) ?: "[]")
         bench = JSONObject(prefs().getString("bench", null) ?: "{}")
