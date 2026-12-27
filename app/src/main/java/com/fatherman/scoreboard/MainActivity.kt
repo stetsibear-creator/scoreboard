@@ -70,6 +70,8 @@ class MainActivity : Activity() {
     private lateinit var list: LinearLayout
     private lateinit var end: TextView
     private var endArmed = false
+    private lateinit var clear: TextView
+    private var clearArmed = false
     private val saved = mutableListOf<Saved>()
     private var history = JSONArray()
     /** Players taken out of this game, oldest first, with what they left with. */
@@ -180,7 +182,16 @@ class MainActivity : Activity() {
         val bottom = LinearLayout(this)
         bottom.isBaselineAligned = false
         bottom.addView(add, LinearLayout.LayoutParams(0, dp(54), 1f))
-        bottom.addView(end, LinearLayout.LayoutParams(0, dp(54), 2f).also { it.marginStart = dp(8) })
+        clear = button("Clear all", 14f)
+        clear.setOnClickListener {
+            if (!canClear()) return@setOnClickListener
+            if (!clearArmed) {
+                clearArmed = true
+                showClear()
+            } else clearAll()
+        }
+        bottom.addView(clear, LinearLayout.LayoutParams(0, dp(54), 1f).also { it.marginStart = dp(8) })
+        bottom.addView(end, LinearLayout.LayoutParams(0, dp(54), 1.6f).also { it.marginStart = dp(8) })
         root.addView(bottom, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).also { it.topMargin = dp(6) })
 
         setContentView(root)
@@ -322,6 +333,30 @@ class MainActivity : Activity() {
     private fun resetEnd() {
         endArmed = false
         showEnd()
+        clearArmed = false
+        showClear()
+    }
+
+    private fun canClear() = history.length() > 0 || outs.isNotEmpty() ||
+        players.any { it.total != 0L || it.pending != 0L }
+
+    private fun showClear() {
+        clear.text = if (clearArmed) "Confirm clear" else "Clear all"
+        clear.background = press(if (clearArmed) Color.parseColor("#6E2F2F") else RAISED)
+        clear.alpha = if (canClear()) 1f else 0.45f
+    }
+
+    /** A new game without saving this one. The players stay. */
+    private fun clearAll() {
+        history = JSONArray()
+        outs.clear()
+        players.forEach {
+            it.total = 0
+            it.pending = 0
+            it.last = 0
+        }
+        save()
+        drawList()
     }
 
     private fun showEnd() {
